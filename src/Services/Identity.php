@@ -11,7 +11,6 @@ use Snairbef\Laracloak\Contracts\Token as TokenContract;
 use Snairbef\Laracloak\Contracts\Userinfo as UserinfoContract;
 use Snairbef\Laracloak\Exceptions\AuthenticationException;
 use Snairbef\Laracloak\Exceptions\ConfigurationException;
-use Snairbef\Laracloak\Exceptions\HttpException;
 
 final class Identity implements Contract
 {
@@ -48,17 +47,13 @@ final class Identity implements Contract
 
         try {
             $accessToken = $this->token->resolveAccessToken();
-        } catch (HttpException $e) {
-            if ($e->unauthenticated()) {
-                Log::info('Laracloak token rejected during identity sync, clearing session.', [
-                    'status' => $e->getStatusCode(),
-                ]);
-                $this->clearAllSession();
+        } catch (AuthenticationException $e) {
+            Log::info('Laracloak token rejected during identity sync, clearing session.', [
+                'reason' => $e->getMessage(),
+            ]);
+            $this->clearAllSession();
 
-                return null;
-            }
-
-            throw $e;
+            return null;
         }
 
         if ($accessToken === null) {
@@ -73,17 +68,13 @@ final class Identity implements Contract
 
         try {
             $profile = $this->userinfo->fetch($accessToken, $expectedSubject);
-        } catch (HttpException $e) {
-            if ($e->unauthenticated()) {
-                Log::info('Laracloak userinfo rejected token, clearing session.', [
-                    'status' => $e->getStatusCode(),
-                ]);
-                $this->clearAllSession();
+        } catch (AuthenticationException $e) {
+            Log::info('Laracloak userinfo rejected token, clearing session.', [
+                'reason' => $e->getMessage(),
+            ]);
+            $this->clearAllSession();
 
-                return null;
-            }
-
-            throw $e;
+            return null;
         }
 
         $this->assertSubjectMatch($current, $profile);

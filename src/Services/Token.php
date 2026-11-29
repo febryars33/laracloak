@@ -75,7 +75,11 @@ final class Token implements Contract
                 'refresh_token' => trim($refreshToken),
                 'client_id' => $this->clientId(),
             ]);
-        } catch (HttpException $e) {
+        } catch (\Throwable $e) {
+            if ($e instanceof AuthenticationException) {
+                throw $e;
+            }
+
             throw new AuthenticationException(
                 message: 'OIDC refresh token is invalid or revoked.',
                 previous: $e,
@@ -174,7 +178,7 @@ final class Token implements Contract
 
                     try {
                         $refreshed = $this->refreshTokens($refreshToken);
-                    } catch (AuthenticationException|HttpException $e) {
+                    } catch (AuthenticationException $e) {
                         Log::info('Laracloak token refresh failed, purging session.', [
                             'reason' => $e->getMessage(),
                         ]);
