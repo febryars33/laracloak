@@ -7,8 +7,8 @@ namespace Snairbef\Laracloak\Services;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Log;
 use Snairbef\Laracloak\Contracts\Identity as Contract;
-use Snairbef\Laracloak\Contracts\Token;
-use Snairbef\Laracloak\Contracts\Userinfo;
+use Snairbef\Laracloak\Contracts\Token as TokenContract;
+use Snairbef\Laracloak\Contracts\Userinfo as UserinfoContract;
 use Snairbef\Laracloak\Exceptions\AuthenticationException;
 use Snairbef\Laracloak\Exceptions\ConfigurationException;
 use Snairbef\Laracloak\Exceptions\HttpException;
@@ -17,35 +17,43 @@ final class Identity implements Contract
 {
     public function __construct(
         private readonly Store $session,
-        private readonly Userinfo $userinfo,
-        private readonly Token $token,
+        private readonly UserinfoContract $userinfo,
+        private readonly TokenContract $token,
     ) {}
 
-    public function get(): ?array
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function current(): ?array
     {
-        $user = $this->current();
+        $user = $this->session->get($this->sessionKey('user'));
 
-        if ($user === null) {
+        return is_array($user) ? $user : null;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function resolve(): ?array
+    {
+        $current = $this->current();
+
+        if ($current === null) {
             return null;
         }
 
-        if (! $this->stale()) {
-            return $user;
+        if (! $this->isStale()) {
+            return $current;
         }
 
-        return $this->sync($user);
-    }
-
-    public function sync(?array $current = null): ?array
-    {
         try {
-            $access = $this->token->access();
+            $accessToken = $this->token->resolveAccessToken();
         } catch (HttpException $e) {
             if ($e->unauthenticated()) {
-                Log::info('Laracloak token expired or revoked, clearing session.', [
+                Log::info('Laracloak token rejected during identity sync, clearing session.', [
                     'status' => $e->getStatusCode(),
                 ]);
-                $this->clear();
+                $this->clearAllSession();
 
                 return null;
             }
@@ -53,18 +61,24 @@ final class Identity implements Contract
             throw $e;
         }
 
-        if ($access === null) {
+        if ($accessToken === null) {
+            $this->clear();
+
             return null;
         }
 
+        $expectedSubject = is_string($current['sub'] ?? null) && $current['sub'] !== ''
+            ? $current['sub']
+            : null;
+
         try {
-            $profile = $this->userinfo->get($access);
+            $profile = $this->userinfo->fetch($accessToken, $expectedSubject);
         } catch (HttpException $e) {
             if ($e->unauthenticated()) {
                 Log::info('Laracloak userinfo rejected token, clearing session.', [
                     'status' => $e->getStatusCode(),
                 ]);
-                $this->clear();
+                $this->clearAllSession();
 
                 return null;
             }
@@ -72,45 +86,50 @@ final class Identity implements Contract
             throw $e;
         }
 
-        $this->verify(
-            $current ?? $this->current(),
-            $profile,
-        );
-
-        $this->store($profile);
+        $this->assertSubjectMatch($current, $profile);
+        $this->persist($profile);
 
         return $profile;
-    }
-
-    public function current(): ?array
-    {
-        return $this->user();
     }
 
     public function clear(): void
     {
         $this->session->forget([
-            $this->key('user'),
-            $this->key('identity_at'),
+            $this->sessionKey('user'),
+            $this->sessionKey('identity_at'),
         ]);
     }
 
-    private function stale(): bool
+    private function clearAllSession(): void
     {
-        $at = $this->session->get(
-            $this->key('identity_at'),
-        );
+        $this->session->forget([
+            $this->sessionKey('user'),
+            $this->sessionKey('identity_at'),
+            $this->sessionKey('token'),
+            $this->sessionKey('sid'),
+        ]);
+        $this->session->save();
+    }
 
-        if (! is_numeric($at)) {
+    private function isStale(): bool
+    {
+        $syncedAt = $this->session->get($this->sessionKey('identity_at'));
+
+        if (! is_numeric($syncedAt)) {
             return true;
         }
 
-        return now()->timestamp - (int) $at
-            >= $this->ttl();
+        $ttl = max(1, (int) config('laracloak.identity.ttl', 30));
+
+        return (now()->timestamp - (int) $syncedAt) >= $ttl;
     }
 
-    private function verify(
-        ?array $current,
+    /**
+     * @param  array<string, mixed>  $current
+     * @param  array<string, mixed>  $profile
+     */
+    private function assertSubjectMatch(
+        array $current,
         array $profile,
     ): void {
         $expected = $current['sub'] ?? null;
@@ -127,53 +146,21 @@ final class Identity implements Contract
         }
     }
 
-    private function store(array $profile): void
+    /**
+     * @param  array<string, mixed>  $profile
+     */
+    private function persist(array $profile): void
     {
-        $this->session->put(
-            $this->key('user'),
-            $profile,
-        );
-
-        $this->session->put(
-            $this->key('identity_at'),
-            now()->timestamp,
-        );
-
+        $this->session->put($this->sessionKey('user'), $profile);
+        $this->session->put($this->sessionKey('identity_at'), now()->timestamp);
         $this->session->save();
     }
 
-    private function user(): ?array
+    private function sessionKey(string $name): string
     {
-        $user = $this->session->get(
-            $this->key('user'),
-        );
+        $key = config("laracloak.session.{$name}");
 
-        return is_array($user)
-            ? $user
-            : null;
-    }
-
-    private function ttl(): int
-    {
-        return max(
-            1,
-            (int) config(
-                'laracloak.identity.ttl',
-                30,
-            ),
-        );
-    }
-
-    private function key(string $name): string
-    {
-        $key = config(
-            "laracloak.session.{$name}",
-        );
-
-        if (
-            ! is_string($key)
-            || trim($key) === ''
-        ) {
+        if (! is_string($key) || trim($key) === '') {
             throw new ConfigurationException("Laracloak session key [{$name}] is missing.");
         }
 

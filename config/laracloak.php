@@ -32,6 +32,20 @@ return [
         'email',
     ],
 
+    'cache' => [
+        'ttl' => env(
+            'LARACLOAK_CACHE_TTL',
+            3600,
+        ),
+    ],
+
+    'revocation' => [
+        'ttl' => env(
+            'LARACLOAK_REVOCATION_TTL',
+            86400,
+        ),
+    ],
+
     'identity' => [
         'ttl' => env(
             'LARACLOAK_IDENTITY_TTL',
@@ -40,7 +54,10 @@ return [
     ],
 
     'jwt' => [
-        'leeway' => 5,
+        'leeway' => (int) env(
+            'LARACLOAK_JWT_LEEWAY',
+            5,
+        ),
     ],
 
     'lock' => [
@@ -70,11 +87,16 @@ return [
     'user' => [
         'model' => env(
             'LARACLOAK_USER_MODEL',
-            'App\\Models\\User'
+            'App\\Models\\User',
         ),
 
         'provision' => env(
             'LARACLOAK_USER_PROVISION',
+            true,
+        ),
+
+        'sync_unverified_email' => env(
+            'LARACLOAK_SYNC_UNVERIFIED_EMAIL',
             true,
         ),
     ],
@@ -85,11 +107,15 @@ return [
         'user' => 'laracloak.user',
         'identity_at' => 'laracloak.identity_at',
         'sid' => 'laracloak.sid',
+        'max_lifetime' => env(
+            'LARACLOAK_SESSION_MAX_LIFETIME',
+            3600,
+        ),
     ],
 
     'logout_endpoint' => env(
         'LARACLOAK_LOGOUT_ENDPOINT',
-        'http://localhost:8000/oauth/logout',
+        'http://localhost:8000/oidc/logout',
     ),
 
     'post_logout_redirect_uri' => env(

@@ -3,6 +3,7 @@
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Http;
+use Snairbef\Laracloak\Contracts\Jwt as JwtContract;
 use Snairbef\Laracloak\Http\Client;
 use Snairbef\Laracloak\Services\Discovery;
 use Snairbef\Laracloak\Services\Token;
@@ -19,9 +20,22 @@ function tokenSession(): Store
     return $session;
 }
 
+function makeTokenService(
+    ?Store $session = null,
+    ?JwtContract $jwt = null,
+): Token {
+    return new Token(
+        new Client,
+        app(Discovery::class),
+        $jwt ?? Mockery::mock(JwtContract::class),
+        $session ?? tokenSession(),
+    );
+}
+
 it('exchanges an authorization code', function () {
     Http::fake([
         'http://localhost:8000/.well-known/openid-configuration' => Http::response([
+            'issuer' => 'http://localhost:8000',
             'token_endpoint' => 'http://localhost:8000/oauth/token',
         ]),
 
@@ -33,13 +47,7 @@ it('exchanges an authorization code', function () {
         ]),
     ]);
 
-    $token = new Token(
-        new Client,
-        app(Discovery::class),
-        tokenSession(),
-    );
-
-    $tokens = $token->exchange(
+    $tokens = makeTokenService()->exchangeCode(
         'authorization-code',
         'verifier',
     );
@@ -53,6 +61,7 @@ it('exchanges an authorization code', function () {
 it('refreshes a token', function () {
     Http::fake([
         'http://localhost:8000/.well-known/openid-configuration' => Http::response([
+            'issuer' => 'http://localhost:8000',
             'token_endpoint' => 'http://localhost:8000/oauth/token',
         ]),
 
@@ -62,13 +71,7 @@ it('refreshes a token', function () {
         ]),
     ]);
 
-    $token = new Token(
-        new Client,
-        app(Discovery::class),
-        tokenSession(),
-    );
-
-    $tokens = $token->refresh('refresh-token');
+    $tokens = makeTokenService()->refreshTokens('refresh-token');
 
     expect($tokens['access_token'])
         ->toBe('new-access-token')
@@ -89,24 +92,12 @@ it('returns an unexpired access token', function () {
         ],
     );
 
-    $token = new Token(
-        new Client,
-        app(Discovery::class),
-        $session,
-    );
-
-    expect($token->access())
+    expect(makeTokenService(session: $session)->resolveAccessToken())
         ->toBe('access-token');
 });
 
 it('returns null without tokens', function () {
-    $token = new Token(
-        new Client,
-        app(Discovery::class),
-        tokenSession(),
-    );
-
-    expect($token->access())
+    expect(makeTokenService()->resolveAccessToken())
         ->toBeNull();
 });
 
@@ -122,13 +113,7 @@ it('clears session when access token is missing', function () {
         ],
     );
 
-    $token = new Token(
-        new Client,
-        app(Discovery::class),
-        $session,
-    );
-
-    $result = $token->access();
+    $result = makeTokenService(session: $session)->resolveAccessToken();
 
     expect($result)->toBeNull();
     expect($session->has('laracloak.token'))->toBeFalse();
@@ -137,6 +122,7 @@ it('clears session when access token is missing', function () {
 it('clears session when refresh response has no access token', function () {
     Http::fake([
         'http://localhost:8000/.well-known/openid-configuration' => Http::response([
+            'issuer' => 'http://localhost:8000',
             'token_endpoint' => 'http://localhost:8000/oauth/token',
         ]),
 
@@ -154,16 +140,11 @@ it('clears session when refresh response has no access token', function () {
             'refresh_token' => 'refresh-token',
             'created_at' => now()->subHours(2)->timestamp,
             'expires_in' => 60,
+            'session_started_at' => now()->subMinutes(10)->timestamp,
         ],
     );
 
-    $token = new Token(
-        new Client,
-        app(Discovery::class),
-        $session,
-    );
-
-    $result = $token->access();
+    $result = makeTokenService(session: $session)->resolveAccessToken();
 
     expect($result)->toBeNull();
     expect($session->has('laracloak.token'))->toBeFalse();

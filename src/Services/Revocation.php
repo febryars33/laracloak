@@ -9,31 +9,48 @@ use Snairbef\Laracloak\Contracts\Revocation as Contract;
 
 final class Revocation implements Contract
 {
-    public function revoke(string $id): void
-    {
+    private const DEFAULT_TTL_SECONDS = 86400;
+
+    public function markRevoked(
+        string $id,
+        ?int $ttlSeconds = null,
+    ): void {
+        if (trim($id) === '') {
+            return;
+        }
+
+        $ttl = max(
+            1,
+            $ttlSeconds ?? (int) config('laracloak.revocation.ttl', self::DEFAULT_TTL_SECONDS),
+        );
+
         Cache::put(
-            $this->key($id),
+            $this->cacheKey($id),
             now()->timestamp,
-            now()->addDays(1),
+            now()->addSeconds($ttl),
         );
     }
 
-    public function revoked(string $id): bool
+    public function isRevoked(string $id): bool
     {
-        return Cache::has(
-            $this->key($id),
-        );
+        if (trim($id) === '') {
+            return false;
+        }
+
+        return Cache::has($this->cacheKey($id));
     }
 
     public function clear(string $id): void
     {
-        Cache::forget(
-            $this->key($id),
-        );
+        if (trim($id) === '') {
+            return;
+        }
+
+        Cache::forget($this->cacheKey($id));
     }
 
-    private function key(string $id): string
+    private function cacheKey(string $id): string
     {
-        return 'laracloak.logout.'.sha1($id);
+        return 'laracloak.logout.'.sha1(trim($id));
     }
 }

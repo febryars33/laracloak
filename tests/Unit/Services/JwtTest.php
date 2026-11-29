@@ -36,6 +36,7 @@ function jwtToken(array $claims = []): string
             'aud' => 'test-client',
             'sub' => 'subject-123',
             'iat' => time(),
+            'jti' => 'jti-test-123',
             'exp' => time() + 300,
         ], $claims),
         jwtPrivateKey(),
@@ -83,16 +84,17 @@ function jwtJwks(): array
 it('validates a signed ID token', function (): void {
     $jwt = app(Jwt::class);
 
-    $claims = $jwt->validate(
-        jwtToken(),
+    $claims = $jwt->validateIdToken(
+        jwtToken(['nonce' => 'nonce-123']),
+        'nonce-123',
     );
 
-    expect($claims->sub)
+    expect($claims['sub'])
         ->toBe('subject-123');
 });
 
 it('rejects an invalid token', function (): void {
-    app(Jwt::class)->validate(
+    app(Jwt::class)->validateIdToken(
         'invalid.token.value',
     );
 })->throws(
@@ -125,7 +127,7 @@ it('rejects a token signed by another key', function (): void {
     );
 
     expect(
-        fn () => app(Jwt::class)->validate($token),
+        fn () => app(Jwt::class)->validateIdToken($token),
     )->toThrow(
         AuthenticationException::class,
     );
@@ -140,14 +142,28 @@ it('validates a back-channel logout token', function (): void {
         ],
     ]);
 
-    expect($jwt->logout($token))
+    expect($jwt->validateLogoutToken($token))
         ->toMatchArray([
             'sub' => 'subject-123',
         ]);
 });
 
+it('rejects logout tokens containing nonce', function (): void {
+    $token = jwtToken([
+        'nonce' => 'unexpected-nonce',
+        'events' => [
+            'http://schemas.openid.net/event/backchannel-logout' => [],
+        ],
+    ]);
+
+    app(Jwt::class)->validateLogoutToken($token);
+})->throws(
+    AuthenticationException::class,
+    'OIDC logout token must not contain nonce.',
+);
+
 it('rejects logout tokens without the logout event', function (): void {
-    app(Jwt::class)->logout(
+    app(Jwt::class)->validateLogoutToken(
         jwtToken(),
     );
 })->throws(
@@ -163,10 +179,10 @@ it('rejects logout tokens for another client', function (): void {
         'aud' => 'another-client',
     ]);
 
-    app(Jwt::class)->logout($token);
+    app(Jwt::class)->validateLogoutToken($token);
 })->throws(
     AuthenticationException::class,
-    'Invalid OIDC logout audience.',
+    'Invalid OIDC token audience.',
 );
 
 it('rejects logout tokens from another issuer', function (): void {
@@ -177,24 +193,25 @@ it('rejects logout tokens from another issuer', function (): void {
         'iss' => 'http://evil.test',
     ]);
 
-    app(Jwt::class)->logout($token);
+    app(Jwt::class)->validateLogoutToken($token);
 })->throws(
     AuthenticationException::class,
-    'Invalid OIDC logout issuer.',
+    'Invalid OIDC token issuer.',
 );
 
-it('rejects logout tokens without a subject', function (): void {
+it('rejects logout tokens without subject or sid', function (): void {
     $token = jwtToken([
         'sub' => null,
+        'sid' => null,
         'events' => [
             'http://schemas.openid.net/event/backchannel-logout' => [],
         ],
     ]);
 
-    app(Jwt::class)->logout($token);
+    app(Jwt::class)->validateLogoutToken($token);
 })->throws(
     AuthenticationException::class,
-    'OIDC logout subject is missing.',
+    'OIDC logout subject or session ID is missing.',
 );
 
 it('validates a back-channel logout token with only sid', function (): void {
@@ -208,7 +225,7 @@ it('validates a back-channel logout token with only sid', function (): void {
         ],
     ]);
 
-    expect($jwt->logout($token))
+    expect($jwt->validateLogoutToken($token))
         ->toMatchArray([
             'sid' => 'session-device-2',
         ]);

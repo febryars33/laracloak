@@ -7,32 +7,60 @@ namespace Snairbef\Laracloak\Services;
 use Firebase\JWT\JWK as FirebaseJWK;
 use Firebase\JWT\JWT as FirebaseJWT;
 use Illuminate\Support\Facades\Cache;
+use Snairbef\Laracloak\Contracts\Discovery as DiscoveryContract;
 use Snairbef\Laracloak\Contracts\Jwt as Contract;
 use Snairbef\Laracloak\Exceptions\AuthenticationException;
 use Snairbef\Laracloak\Http\Client;
 
 final class Jwt implements Contract
 {
-    private const EVENT =
+    private const BACKCHANNEL_LOGOUT_EVENT =
         'http://schemas.openid.net/event/backchannel-logout';
 
-    private const CACHE = 'laracloak.jwks.';
+    private const JWKS_CACHE_PREFIX = 'laracloak.jwks.';
 
     public function __construct(
-        private readonly Discovery $discovery,
+        private readonly DiscoveryContract $discovery,
         private readonly Client $client,
     ) {}
 
-    public function validate(string $token): object
-    {
-        try {
-            return $this->decode($token);
-        } catch (\Throwable $e) {
-            throw new AuthenticationException(message: 'Invalid OIDC ID token.', previous: $e);
+    /**
+     * @return array<string, mixed>
+     */
+    public function validateIdToken(
+        string $token,
+        ?string $expectedNonce = null,
+    ): array {
+        if (trim($token) === '') {
+            throw new AuthenticationException('OIDC ID token is missing.');
         }
+
+        try {
+            $claims = (array) $this->decode($token);
+        } catch (AuthenticationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw new AuthenticationException(
+                message: 'Invalid OIDC ID token.',
+                previous: $e,
+            );
+        }
+
+        $this->assertIssuer($claims);
+        $this->assertAudience($claims);
+        $this->assertSubject($claims);
+
+        if ($expectedNonce !== null) {
+            $this->assertNonce($claims, $expectedNonce);
+        }
+
+        return $claims;
     }
 
-    public function logout(string $token): array
+    /**
+     * @return array<string, mixed>
+     */
+    public function validateLogoutToken(string $token): array
     {
         if (trim($token) === '') {
             throw new AuthenticationException('OIDC logout token is missing.');
@@ -40,25 +68,36 @@ final class Jwt implements Contract
 
         try {
             $claims = (array) $this->decode($token);
+        } catch (AuthenticationException $e) {
+            throw $e;
         } catch (\Throwable $e) {
-            throw new AuthenticationException(message: 'Invalid OIDC logout token.', previous: $e);
+            throw new AuthenticationException(
+                message: 'Invalid OIDC logout token.',
+                previous: $e,
+            );
         }
 
-        $this->event($claims);
-        $this->issuer($claims);
-        $this->audience($claims);
-        $this->subject($claims);
+        if (array_key_exists('nonce', $claims)) {
+            throw new AuthenticationException('OIDC logout token must not contain nonce.');
+        }
+
+        $this->assertLogoutEvent($claims);
+        $this->assertIssuer($claims);
+        $this->assertAudience($claims);
+        $this->assertIssuedAt($claims);
+        $this->assertJwtId($claims);
+        $this->assertSubjectOrSession($claims);
 
         return $claims;
     }
 
     private function decode(string $token): object
     {
-        $kid = $this->kid($token);
-        $jwks = $this->keys();
+        $kid = $this->extractKid($token);
+        $jwks = $this->jwks();
 
-        if ($kid !== null && ! $this->contains($jwks, $kid)) {
-            $jwks = $this->keys(true);
+        if ($kid !== null && ! $this->hasKey($jwks, $kid)) {
+            $jwks = $this->jwks(forceRefresh: true);
         }
 
         $leeway = max(0, (int) config('laracloak.jwt.leeway', 5));
@@ -76,47 +115,53 @@ final class Jwt implements Contract
         }
     }
 
-    private function keys(bool $refresh = false): array
+    /**
+     * @return array<string, mixed>
+     */
+    private function jwks(bool $forceRefresh = false): array
     {
-        $key = $this->key();
+        $key = $this->jwksCacheKey();
 
-        if ($refresh) {
+        if ($forceRefresh) {
             Cache::forget($key);
         }
 
+        $ttl = max(60, (int) config('laracloak.cache.ttl', 3600));
+
+        /** @var array<string, mixed> */
         return Cache::remember(
             $key,
-            now()->addSeconds(
-                max(
-                    60,
-                    (int) config(
-                        'laracloak.cache.ttl',
-                        3600,
-                    ),
-                ),
-            ),
-            fn (): array => $this->fetch(),
+            now()->addSeconds($ttl),
+            fn (): array => $this->fetchJwks(),
         );
     }
 
-    private function fetch(): array
+    /**
+     * @return array<string, mixed>
+     */
+    private function fetchJwks(): array
     {
         $jwks = $this->client
-            ->get(
-                $this->discovery->get('jwks_uri'),
-            )
+            ->get($this->discovery->endpoint('jwks_uri'))
             ->json();
+
+        if (! is_array($jwks)) {
+            throw new AuthenticationException('Invalid OIDC JWKS response.');
+        }
 
         try {
             FirebaseJWK::parseKeySet($jwks);
         } catch (\Throwable $e) {
-            throw new AuthenticationException(message: 'Invalid OIDC JWKS.', previous: $e);
+            throw new AuthenticationException(
+                message: 'Invalid OIDC JWKS.',
+                previous: $e,
+            );
         }
 
         return $jwks;
     }
 
-    private function kid(string $token): ?string
+    private function extractKid(string $token): ?string
     {
         $parts = explode('.', $token);
 
@@ -134,6 +179,10 @@ final class Jwt implements Contract
             return null;
         }
 
+        if (! is_array($header)) {
+            return null;
+        }
+
         $kid = $header['kid'] ?? null;
 
         return is_string($kid) && trim($kid) !== ''
@@ -141,7 +190,10 @@ final class Jwt implements Contract
             : null;
     }
 
-    private function contains(
+    /**
+     * @param  array<string, mixed>  $jwks
+     */
+    private function hasKey(
         array $jwks,
         string $kid,
     ): bool {
@@ -165,7 +217,10 @@ final class Jwt implements Contract
         return false;
     }
 
-    private function event(array $claims): void
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertLogoutEvent(array $claims): void
     {
         $events = $claims['events'] ?? null;
 
@@ -175,67 +230,127 @@ final class Jwt implements Contract
 
         $events = (array) $events;
 
-        if (! array_key_exists(self::EVENT, $events)) {
+        if (! array_key_exists(self::BACKCHANNEL_LOGOUT_EVENT, $events)) {
             throw new AuthenticationException('Invalid OIDC logout event.');
         }
     }
 
-    private function issuer(array $claims): void
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertIssuer(array $claims): void
     {
         $actual = $claims['iss'] ?? null;
 
-        if (! is_string($actual) || $actual === '') {
-            throw new AuthenticationException('OIDC logout issuer is missing.');
+        if (! is_string($actual) || trim($actual) === '') {
+            throw new AuthenticationException('OIDC token issuer is missing.');
         }
 
-        $expected = $this->discovery->get('issuer');
+        $expected = $this->discovery->issuer();
 
-        if (! hash_equals($expected, $actual)) {
-            throw new AuthenticationException('Invalid OIDC logout issuer.');
+        if (! hash_equals($expected, rtrim(trim($actual), '/'))) {
+            throw new AuthenticationException('Invalid OIDC token issuer.');
         }
     }
 
-    private function audience(array $claims): void
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertAudience(array $claims): void
     {
         $audience = $claims['aud'] ?? null;
+        $audiences = is_array($audience) ? $audience : [$audience];
+        $clientId = trim((string) config('laracloak.client.id', ''));
 
-        $audiences = is_array($audience)
-            ? $audience
-            : [$audience];
-
-        $client = (string) config(
-            'laracloak.client.id',
-        );
+        if ($clientId === '') {
+            throw new AuthenticationException('OIDC client ID is missing.');
+        }
 
         foreach ($audiences as $value) {
             if (
                 is_string($value)
-                && hash_equals($client, $value)
+                && trim($value) !== ''
+                && hash_equals($clientId, trim($value))
             ) {
                 return;
             }
         }
 
-        throw new AuthenticationException('Invalid OIDC logout audience.');
+        throw new AuthenticationException('Invalid OIDC token audience.');
     }
 
-    private function subject(array $claims): void
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertSubject(array $claims): void
     {
-        $subject = $claims['sub'] ?? null;
-        $sid = $claims['sid'] ?? null;
+        $sub = $claims['sub'] ?? null;
 
-        $hasSub = is_string($subject) && trim($subject) !== '';
-        $hasSid = is_string($sid) && trim($sid) !== '';
-
-        if (! $hasSub && ! $hasSid) {
-            throw new AuthenticationException('OIDC logout subject is missing.');
+        if (! is_string($sub) || trim($sub) === '') {
+            throw new AuthenticationException('OIDC ID token subject is missing.');
         }
     }
 
-    private function key(): string
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertSubjectOrSession(array $claims): void
     {
-        return self::CACHE.sha1(
-            (string) config('laracloak.issuer'),
-        );
+        $sub = $claims['sub'] ?? null;
+        $sid = $claims['sid'] ?? null;
+
+        $hasSub = is_string($sub) && trim($sub) !== '';
+        $hasSid = is_string($sid) && trim($sid) !== '';
+
+        if (! $hasSub && ! $hasSid) {
+            throw new AuthenticationException('OIDC logout subject or session ID is missing.');
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertNonce(
+        array $claims,
+        string $expectedNonce,
+    ): void {
+        $actual = $claims['nonce'] ?? null;
+
+        if (
+            ! is_string($actual)
+            || $actual === ''
+            || ! hash_equals($expectedNonce, $actual)
+        ) {
+            throw new AuthenticationException('Invalid OIDC nonce.');
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertIssuedAt(array $claims): void
+    {
+        $iat = $claims['iat'] ?? null;
+
+        if (! is_int($iat) && ! is_float($iat) && ! is_numeric($iat)) {
+            throw new AuthenticationException('OIDC logout token iat is missing.');
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function assertJwtId(array $claims): void
+    {
+        $jti = $claims['jti'] ?? null;
+
+        if (! is_string($jti) || trim($jti) === '') {
+            throw new AuthenticationException('OIDC logout token jti is missing.');
+        }
+    }
+
+    private function jwksCacheKey(): string
+    {
+        return self::JWKS_CACHE_PREFIX.sha1($this->discovery->issuer());
     }
 }

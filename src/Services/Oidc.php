@@ -7,36 +7,34 @@ namespace Snairbef\Laracloak\Services;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
-use Snairbef\Laracloak\Contracts\Discovery;
-use Snairbef\Laracloak\Contracts\Jwt;
+use Snairbef\Laracloak\Contracts\Discovery as DiscoveryContract;
+use Snairbef\Laracloak\Contracts\Identity as IdentityContract;
+use Snairbef\Laracloak\Contracts\Jwt as JwtContract;
 use Snairbef\Laracloak\Contracts\Oidc as Contract;
-use Snairbef\Laracloak\Contracts\Pkce;
-use Snairbef\Laracloak\Contracts\Revocation;
-use Snairbef\Laracloak\Contracts\State;
-use Snairbef\Laracloak\Contracts\Token;
-use Snairbef\Laracloak\Contracts\Userinfo;
+use Snairbef\Laracloak\Contracts\Pkce as PkceContract;
+use Snairbef\Laracloak\Contracts\Revocation as RevocationContract;
+use Snairbef\Laracloak\Contracts\State as StateContract;
+use Snairbef\Laracloak\Contracts\Token as TokenContract;
+use Snairbef\Laracloak\Contracts\Userinfo as UserinfoContract;
 use Snairbef\Laracloak\Exceptions\AuthenticationException;
 use Snairbef\Laracloak\Exceptions\ConfigurationException;
 
 final class Oidc implements Contract
 {
     public function __construct(
-        private readonly Discovery $discovery,
-        private readonly Token $token,
-        private readonly Userinfo $userinfo,
-        private readonly Jwt $jwt,
-        private readonly State $state,
-        private readonly Pkce $pkce,
-        private readonly Revocation $revocation,
+        private readonly DiscoveryContract $discovery,
+        private readonly TokenContract $token,
+        private readonly UserinfoContract $userinfo,
+        private readonly JwtContract $jwt,
+        private readonly IdentityContract $identity,
+        private readonly StateContract $state,
+        private readonly PkceContract $pkce,
+        private readonly RevocationContract $revocation,
     ) {}
 
-    public function login(
-        Request $request,
-    ): RedirectResponse {
-        $session = $request->session();
-
+    public function login(Request $request): RedirectResponse
+    {
         $verifier = $this->pkce->generate();
-
         $flow = [
             'id' => bin2hex(random_bytes(8)),
             'state' => $this->state->generate(),
@@ -44,14 +42,8 @@ final class Oidc implements Contract
             'verifier' => $verifier,
         ];
 
-        $session->put(
-            $this->key('flow'),
-            $flow,
-        );
-
-        /*
-         * Force persistence before leaving the application.
-         */
+        $session = $request->session();
+        $session->put($this->sessionKey('flow'), $flow);
         $session->save();
 
         Log::info('Laracloak OIDC login started.', [
@@ -60,100 +52,69 @@ final class Oidc implements Contract
 
         $query = http_build_query([
             'response_type' => 'code',
-            'client_id' => $this->client(),
-            'redirect_uri' => $this->redirect(),
-            'scope' => $this->scope(),
+            'client_id' => $this->clientId(),
+            'redirect_uri' => $this->redirectUri(),
+            'scope' => $this->scopes(),
             'state' => $flow['state'],
             'nonce' => $flow['nonce'],
-            'code_challenge' => $this->pkce->challenge(
-                $verifier,
-            ),
+            'code_challenge' => $this->pkce->challenge($verifier),
             'code_challenge_method' => 'S256',
         ]);
 
+        $authorizationEndpoint = $this->discovery->endpoint('authorization_endpoint');
+
         return redirect()->away(
-            $this->discovery->get('authorization_endpoint')
-                .'?'
-                .$query,
+            $authorizationEndpoint.(str_contains($authorizationEndpoint, '?') ? '&' : '?').$query,
         );
     }
 
-    public function callback(
-        Request $request,
-    ): RedirectResponse {
-        $this->error($request);
-
+    public function callback(Request $request): RedirectResponse
+    {
         $session = $request->session();
-
-        Log::info('Laracloak OIDC callback received.', [
-            'session' => $session->getId(),
-            'flow' => $session->has($this->key('flow')),
-            'state' => $request->query('state'),
-        ]);
-
-        $flow = $session->get($this->key('flow'));
+        $flow = $session->get($this->sessionKey('flow'));
 
         if (! is_array($flow)) {
             Log::warning('Laracloak OIDC flow missing.');
-
-            throw new AuthenticationException(
-                'OIDC authentication session has expired.',
-            );
+            throw new AuthenticationException('OIDC authentication session has expired.');
         }
 
-        $flowId = is_string($flow['id'] ?? null)
-            ? $flow['id']
-            : 'unknown';
+        $flowId = is_string($flow['id'] ?? null) ? $flow['id'] : 'unknown';
 
-        Log::info('Laracloak OIDC callback received.', [
-            'flow_id' => $flowId,
-            'has_state' => is_string($request->query('state')),
-            'has_code' => is_string($request->query('code')),
-            'has_error' => is_string($request->query('error')),
-        ]);
+        if (is_string($request->query('state')) && $request->query('state') !== '') {
+            $this->assertState($request, $flow);
+        }
 
-        $this->state(
-            $request,
-            $flow,
-        );
+        $error = $request->query('error');
 
-        Log::info('Laracloak OIDC state validated.', [
-            'flow_id' => $flowId,
-        ]);
+        if (is_string($error) && $error !== '') {
+            $session->forget($this->sessionKey('flow'));
+            $session->save();
+
+            Log::warning('Laracloak OIDC provider returned error.', [
+                'flow_id' => $flowId,
+                'error' => $error,
+                'error_description' => $request->query('error_description'),
+            ]);
+
+            throw new AuthenticationException("OIDC authentication failed [{$error}].");
+        }
+
+        $this->assertState($request, $flow);
 
         $code = $request->query('code');
 
         if (! is_string($code) || $code === '') {
-            throw new AuthenticationException(
-                'OIDC authorization code is missing.',
-            );
+            throw new AuthenticationException('OIDC authorization code is missing.');
         }
 
         $nonce = $flow['nonce'] ?? null;
         $verifier = $flow['verifier'] ?? null;
 
-        if (
-            ! is_string($nonce)
-            || ! is_string($verifier)
-        ) {
+        if (! is_string($nonce) || $nonce === '' || ! is_string($verifier) || $verifier === '') {
             throw new AuthenticationException('Invalid OIDC authentication session.');
         }
 
-        Log::info('Laracloak OIDC token exchange started.', [
-            'flow_id' => $flowId,
-        ]);
-
-        $tokens = $this->token->exchange(
-            $code,
-            $verifier,
-        );
-
-        Log::info('Laracloak OIDC token exchange completed.', [
-            'flow_id' => $flowId,
-            'has_id_token' => is_string($tokens['id_token'] ?? null),
-            'has_access_token' => is_string($tokens['access_token'] ?? null),
-            'has_refresh_token' => is_string($tokens['refresh_token'] ?? null),
-        ]);
+        $tokens = $this->token->exchangeCode($code, $verifier);
 
         $idToken = $tokens['id_token'] ?? null;
 
@@ -161,44 +122,16 @@ final class Oidc implements Contract
             throw new AuthenticationException('OIDC ID token is missing.');
         }
 
-        $claims = (array) $this->jwt->validate(
-            $idToken,
-        );
+        $claims = $this->jwt->validateIdToken($idToken, $nonce);
 
-        Log::info('Laracloak OIDC ID token validated.', [
-            'flow_id' => $flowId,
-        ]);
+        $accessToken = $tokens['access_token'] ?? null;
 
-        $this->nonce(
-            $claims,
-            $nonce,
-        );
-
-        Log::info('Laracloak OIDC nonce validated.', [
-            'flow_id' => $flowId,
-        ]);
-
-        $access = $tokens['access_token'] ?? null;
-
-        if (! is_string($access) || $access === '') {
+        if (! is_string($accessToken) || $accessToken === '') {
             throw new AuthenticationException('OIDC access token is missing.');
         }
 
-        Log::info('Laracloak OIDC UserInfo request started.', [
-            'flow_id' => $flowId,
-        ]);
-
-        $profile = $this->userinfo->get($access);
-
-        $this->subject(
-            $claims,
-            $profile,
-        );
-
-        Log::info('Laracloak OIDC UserInfo validated.', [
-            'flow_id' => $flowId,
-        ]);
-
+        $expectedSubject = is_string($claims['sub'] ?? null) ? $claims['sub'] : null;
+        $profile = $this->userinfo->fetch($accessToken, $expectedSubject);
         $subject = (string) $profile['sub'];
 
         $sid = is_string($claims['sid'] ?? null) && trim($claims['sid']) !== ''
@@ -207,152 +140,97 @@ final class Oidc implements Contract
 
         if ($sid !== null) {
             $this->revocation->clear($sid);
-
-            $session->put(
-                $this->key('sid'),
-                $sid,
-            );
+            $session->put($this->sessionKey('sid'), $sid);
         } else {
-            $session->forget(
-                $this->key('sid'),
-            );
+            $session->forget($this->sessionKey('sid'));
         }
 
         $this->revocation->clear($subject);
         $this->revocation->clear('legacy:'.$subject);
 
-        $session->put(
-            $this->key('token'),
-            $tokens,
-        );
-
-        $session->put(
-            $this->key('user'),
-            $profile,
-        );
-
-        $session->put(
-            $this->key('identity_at'),
-            now()->timestamp,
-        );
-
-        $session->forget(
-            $this->key('flow'),
-        );
-
+        $session->put($this->sessionKey('token'), $tokens);
+        $session->put($this->sessionKey('user'), $profile);
+        $session->put($this->sessionKey('identity_at'), now()->timestamp);
+        $session->forget($this->sessionKey('flow'));
         $session->save();
 
         Log::info('Laracloak OIDC callback completed.', [
             'flow_id' => $flowId,
-            'authenticated' => $session->has(
-                $this->key('user'),
-            ),
             'has_sid' => $sid !== null,
-            'has_refresh_token' => is_string(
-                $tokens['refresh_token'] ?? null,
-            ),
         ]);
 
         return redirect()->intended('/');
     }
 
-    public function logout(
-        Request $request,
-    ): RedirectResponse {
-        $tokens = $this->tokens($request);
-
-        $url = is_array($tokens)
-            ? $this->logoutUrl($tokens)
-            : null;
+    public function logout(Request $request): RedirectResponse
+    {
+        $tokens = $this->storedTokens($request);
+        $logoutUrl = is_array($tokens) ? $this->buildLogoutUrl($tokens) : null;
 
         Log::info('Laracloak OIDC logout started.', [
             'has_tokens' => is_array($tokens),
-            'redirect_to_idp' => $url !== null,
-            'has_id_token_hint' => is_string(
-                $tokens['id_token'] ?? null,
-            ),
+            'redirect_to_idp' => $logoutUrl !== null,
         ]);
 
-        $this->clear($request);
-
+        $this->identity->clear();
+        $request->session()->forget([
+            $this->sessionKey('flow'),
+            $this->sessionKey('token'),
+            $this->sessionKey('user'),
+            $this->sessionKey('identity_at'),
+            $this->sessionKey('sid'),
+        ]);
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return $url !== null
-            ? redirect()->away($url)
+        return $logoutUrl !== null
+            ? redirect()->away($logoutUrl)
             : redirect('/');
     }
 
-    public function user(
-        Request $request,
-    ): ?array {
-        $user = $request->session()->get(
-            $this->key('user'),
-        );
-
-        return is_array($user)
-            ? $user
-            : null;
-    }
-
-    public function tokens(
-        Request $request,
-    ): ?array {
-        $tokens = $request->session()->get(
-            $this->key('token'),
-        );
-
-        return is_array($tokens)
-            ? $tokens
-            : null;
-    }
-
-    public function refresh(
-        Request $request,
-    ): ?array {
-        $tokens = $this->tokens($request);
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function refresh(Request $request): ?array
+    {
+        $tokens = $this->storedTokens($request);
 
         if (! is_array($tokens)) {
             return null;
         }
 
-        $refresh = $tokens['refresh_token'] ?? null;
+        $refreshToken = $tokens['refresh_token'] ?? null;
 
-        if (! is_string($refresh) || $refresh === '') {
+        if (! is_string($refreshToken) || trim($refreshToken) === '') {
             return null;
         }
 
-        $tokens = $this->token->refresh($refresh);
-
-        $request->session()->put(
-            $this->key('token'),
-            $tokens,
-        );
-
+        $refreshed = $this->token->refreshTokens(trim($refreshToken));
+        $request->session()->put($this->sessionKey('token'), $refreshed);
         $request->session()->save();
 
-        return $tokens;
+        return $refreshed;
     }
 
-    public function backchannel(
-        mixed $token,
-    ): void {
-        if (! is_string($token)) {
+    public function backchannel(mixed $logoutToken): void
+    {
+        if (! is_string($logoutToken) || trim($logoutToken) === '') {
             throw new AuthenticationException('OIDC logout token is missing.');
         }
 
-        $claims = $this->jwt->logout($token);
+        $claims = $this->jwt->validateLogoutToken($logoutToken);
 
         $sid = $claims['sid'] ?? null;
         $subject = $claims['sub'] ?? null;
 
         if (is_string($sid) && trim($sid) !== '') {
-            $this->revocation->revoke(trim($sid));
+            $this->revocation->markRevoked(trim($sid));
         }
 
         if (is_string($subject) && trim($subject) !== '') {
-            $this->revocation->revoke(trim($subject));
-            $this->revocation->revoke('legacy:'.trim($subject));
+            $cleanSub = trim($subject);
+            $this->revocation->markRevoked($cleanSub);
+            $this->revocation->markRevoked('legacy:'.$cleanSub);
         }
 
         Log::info('Laracloak OIDC back-channel logout processed.', [
@@ -361,7 +239,10 @@ final class Oidc implements Contract
         ]);
     }
 
-    private function state(
+    /**
+     * @param  array<string, mixed>  $flow
+     */
+    private function assertState(
         Request $request,
         array $flow,
     ): void {
@@ -377,184 +258,96 @@ final class Oidc implements Contract
         }
     }
 
-    private function nonce(
-        array $claims,
-        string $expected,
-    ): void {
-        $actual = $claims['nonce'] ?? null;
-
-        if (
-            ! is_string($actual)
-            || ! hash_equals($expected, $actual)
-        ) {
-            throw new AuthenticationException('Invalid OIDC nonce.');
-        }
-    }
-
-    private function subject(
-        array $claims,
-        array $profile,
-    ): void {
-        $expected = $claims['sub'] ?? null;
-        $actual = $profile['sub'] ?? null;
-
-        if (
-            ! is_string($expected)
-            || $expected === ''
-        ) {
-            throw new AuthenticationException('OIDC ID token subject is missing.');
-        }
-
-        if (
-            ! is_string($actual)
-            || $actual === ''
-        ) {
-            throw new AuthenticationException('OIDC UserInfo subject is missing.');
-        }
-
-        if (! hash_equals($expected, $actual)) {
-            throw new AuthenticationException('OIDC subject mismatch.');
-        }
-    }
-
-    private function error(
-        Request $request,
-    ): void {
-        $error = $request->query('error');
-
-        if (! is_string($error) || $error === '') {
-            return;
-        }
-
-        $request->session()->forget(
-            $this->key('flow'),
-        );
-
-        throw new AuthenticationException('OIDC authentication failed.');
-    }
-
-    private function logoutUrl(
-        array $tokens,
-    ): ?string {
+    /**
+     * @param  array<string, mixed>  $tokens
+     */
+    private function buildLogoutUrl(array $tokens): ?string
+    {
         try {
-            $endpoint = $this->discovery->get(
-                'end_session_endpoint',
-            );
+            $endpoint = $this->discovery->endpoint('end_session_endpoint');
         } catch (\Throwable) {
-            $endpoint = config(
-                'laracloak.logout_endpoint',
-            );
+            $endpoint = config('laracloak.logout_endpoint');
         }
 
-        if (
-            ! is_string($endpoint)
-            || trim($endpoint) === ''
-        ) {
+        if (! is_string($endpoint) || trim($endpoint) === '') {
             return null;
         }
 
-        $query = [];
+        $query = [
+            'client_id' => $this->clientId(),
+        ];
 
         $idToken = $tokens['id_token'] ?? null;
+        $postLogoutRedirect = config('laracloak.post_logout_redirect_uri');
 
-        if (
-            is_string($idToken)
-            && $idToken !== ''
-        ) {
+        if (is_string($idToken) && $idToken !== '') {
             $query['id_token_hint'] = $idToken;
+
+            if (is_string($postLogoutRedirect) && $postLogoutRedirect !== '') {
+                $query['post_logout_redirect_uri'] = $postLogoutRedirect;
+            }
         }
 
-        $redirect = config(
-            'laracloak.post_logout_redirect_uri',
-        );
+        $cleanEndpoint = trim($endpoint);
 
-        if (
-            is_string($redirect)
-            && $redirect !== ''
-        ) {
-            $query['post_logout_redirect_uri'] = $redirect;
-        }
-
-        $query['client_id'] = $this->client();
-
-        return $endpoint
-            .(str_contains($endpoint, '?') ? '&' : '?')
-            .http_build_query(
-                $query,
-                '',
-                '&',
-                PHP_QUERY_RFC3986,
-            );
+        return $cleanEndpoint
+            .(str_contains($cleanEndpoint, '?') ? '&' : '?')
+            .http_build_query($query, '', '&', PHP_QUERY_RFC3986);
     }
 
-    private function clear(
-        Request $request,
-    ): void {
-        $request->session()->forget([
-            $this->key('flow'),
-            $this->key('token'),
-            $this->key('user'),
-            $this->key('sid'),
-            $this->key('identity_at'),
-        ]);
-    }
-
-    private function key(
-        string $name,
-    ): string {
-        return (string) config(
-            "laracloak.session.{$name}",
-        );
-    }
-
-    private function client(): string
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function storedTokens(Request $request): ?array
     {
-        return $this->value(
-            config('laracloak.client.id'),
-            'laracloak.client.id',
-        );
+        $tokens = $request->session()->get($this->sessionKey('token'));
+
+        return is_array($tokens) ? $tokens : null;
     }
 
-    private function redirect(): string
+    private function scopes(): string
     {
-        return $this->value(
-            config('laracloak.redirect.login'),
-            'laracloak.redirect.login',
-        );
-    }
-
-    private function scope(): string
-    {
-        $scopes = config(
-            'laracloak.scopes',
-            [],
-        );
+        $scopes = config('laracloak.scopes', []);
 
         if (! is_array($scopes)) {
             throw new ConfigurationException('OIDC scopes must be an array.');
         }
 
-        return implode(
-            ' ',
-            array_filter(
-                array_map(
-                    static fn (mixed $scope): string => is_string($scope)
-                        ? trim($scope)
-                        : '',
-                    $scopes,
-                ),
+        $normalized = array_values(array_unique(array_filter(
+            array_map(
+                static fn (mixed $scope): string => is_string($scope) ? trim($scope) : '',
+                $scopes,
             ),
-        );
+            static fn (string $scope): bool => $scope !== '',
+        )));
+
+        if (! in_array('openid', $normalized, true)) {
+            throw new ConfigurationException('OIDC scopes must include [openid].');
+        }
+
+        return implode(' ', $normalized);
     }
 
-    private function value(
-        mixed $value,
-        string $key,
-    ): string {
-        if (
-            ! is_string($value)
-            || trim($value) === ''
-        ) {
+    private function clientId(): string
+    {
+        return $this->requiredConfig('laracloak.client.id');
+    }
+
+    private function redirectUri(): string
+    {
+        return $this->requiredConfig('laracloak.redirect.login');
+    }
+
+    private function sessionKey(string $name): string
+    {
+        return $this->requiredConfig("laracloak.session.{$name}");
+    }
+
+    private function requiredConfig(string $key): string
+    {
+        $value = config($key);
+
+        if (! is_string($value) || trim($value) === '') {
             throw new ConfigurationException("Laracloak configuration [{$key}] is missing.");
         }
 

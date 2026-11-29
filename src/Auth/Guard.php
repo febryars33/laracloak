@@ -8,9 +8,9 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\StatefulGuard;
 use Illuminate\Contracts\Auth\UserProvider;
 use Illuminate\Session\Store;
-use Snairbef\Laracloak\Contracts\Identity;
-use Snairbef\Laracloak\Contracts\Revocation;
-use Snairbef\Laracloak\Contracts\UserResolver;
+use Snairbef\Laracloak\Contracts\Identity as IdentityContract;
+use Snairbef\Laracloak\Contracts\Revocation as RevocationContract;
+use Snairbef\Laracloak\Contracts\UserResolver as UserResolverContract;
 
 final class Guard implements StatefulGuard
 {
@@ -20,11 +20,11 @@ final class Guard implements StatefulGuard
 
     public function __construct(
         private readonly string $name,
-        private readonly Identity $identity,
+        private readonly IdentityContract $identity,
         private readonly Store $session,
         private UserProvider $provider,
-        private readonly Revocation $revocation,
-        private readonly UserResolver $resolver,
+        private readonly RevocationContract $revocation,
+        private readonly UserResolverContract $resolver,
     ) {}
 
     public function check(): bool
@@ -45,45 +45,31 @@ final class Guard implements StatefulGuard
 
         $this->checked = true;
 
-        $identity = $this->identity->current();
+        $initial = $this->identity->current();
 
-        if ($identity === null) {
+        if ($initial === null) {
             return null;
         }
 
-        $subject = $this->subject($identity);
+        $initialSubject = $this->extractSubject($initial);
 
-        if ($subject === null) {
-            return $this->clear();
+        if ($initialSubject === null || $this->isRevoked($initialSubject, $this->extractSid())) {
+            return $this->clearSession();
         }
 
-        $sid = $this->sid();
-
-        if ($this->revoked($subject, $sid)) {
-            return $this->clear();
-        }
-
-        $attributes = $this->identity->get();
+        $attributes = $this->identity->resolve();
 
         if ($attributes === null) {
-            return $this->clear();
+            return $this->clearSession();
         }
 
-        $subject = $this->subject($attributes);
+        $subject = $this->extractSubject($attributes);
 
-        if ($subject === null) {
-            return $this->clear();
+        if ($subject === null || $this->isRevoked($subject, $this->extractSid())) {
+            return $this->clearSession();
         }
 
-        $sid = $this->sid();
-
-        if ($this->revoked($subject, $sid)) {
-            return $this->clear();
-        }
-
-        return $this->user = $this->resolver->resolve(
-            $attributes,
-        );
+        return $this->user = $this->resolver->resolve($attributes);
     }
 
     public function id(): mixed
@@ -101,9 +87,8 @@ final class Guard implements StatefulGuard
         return $this->user !== null;
     }
 
-    public function setUser(
-        Authenticatable $user,
-    ): static {
+    public function setUser(Authenticatable $user): static
+    {
         $this->user = $user;
         $this->checked = true;
 
@@ -144,9 +129,8 @@ final class Guard implements StatefulGuard
         return $this->validate($credentials);
     }
 
-    public function onceUsingId(
-        $id,
-    ): Authenticatable|false {
+    public function onceUsingId($id): Authenticatable|false
+    {
         return $this->loginUsingId($id);
     }
 
@@ -157,7 +141,7 @@ final class Guard implements StatefulGuard
 
     public function logout(): void
     {
-        $this->clear();
+        $this->clearSession();
     }
 
     public function getName(): string
@@ -165,58 +149,61 @@ final class Guard implements StatefulGuard
         return $this->name;
     }
 
-    private function subject(array $attributes): ?string
+    public function oidc(): bool
+    {
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function extractSubject(array $attributes): ?string
     {
         $subject = $attributes['sub'] ?? null;
 
-        return is_string($subject) && $subject !== ''
-            ? $subject
+        return is_string($subject) && trim($subject) !== ''
+            ? trim($subject)
             : null;
     }
 
-    private function sid(): ?string
+    private function extractSid(): ?string
     {
-        $sid = $this->session->get(
-            (string) config('laracloak.session.sid'),
-        );
+        $sid = $this->session->get((string) config('laracloak.session.sid'));
 
         return is_string($sid) && trim($sid) !== ''
             ? trim($sid)
             : null;
     }
 
-    private function revoked(
+    private function isRevoked(
         string $subject,
         ?string $sid,
     ): bool {
-        if ($sid !== null && $this->revocation->revoked($sid)) {
+        if ($sid !== null && $this->revocation->isRevoked($sid)) {
             return true;
         }
 
-        if ($this->revocation->revoked($subject)) {
+        if ($this->revocation->isRevoked($subject)) {
             return true;
         }
 
-        return $sid === null && $this->revocation->revoked('legacy:'.$subject);
+        return $sid === null && $this->revocation->isRevoked('legacy:'.$subject);
     }
 
-    private function clear(): null
+    private function clearSession(): null
     {
         $this->identity->clear();
 
         $this->session->forget([
-            config('laracloak.session.flow'),
-            config('laracloak.session.token'),
-            config('laracloak.session.sid'),
+            (string) config('laracloak.session.flow'),
+            (string) config('laracloak.session.token'),
+            (string) config('laracloak.session.user'),
+            (string) config('laracloak.session.identity_at'),
+            (string) config('laracloak.session.sid'),
         ]);
 
         $this->user = null;
 
         return null;
-    }
-
-    public function oidc(): bool
-    {
-        return true;
     }
 }

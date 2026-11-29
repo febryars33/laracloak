@@ -69,18 +69,18 @@ it('resolves the authenticated user', function () {
         ->andReturn($attributes);
 
     $identity
-        ->shouldReceive('get')
+        ->shouldReceive('resolve')
         ->once()
         ->andReturn($attributes);
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->twice()
         ->with('subject-123')
         ->andReturnFalse();
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->twice()
         ->with('legacy:subject-123')
         ->andReturnFalse();
@@ -117,7 +117,7 @@ it('clears identity when subject is revoked', function () {
         ]);
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->once()
         ->with('subject-123')
         ->andReturnTrue();
@@ -147,13 +147,13 @@ it('clears identity when legacy session is revoked', function () {
         ]);
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->once()
         ->with('subject-123')
         ->andReturnFalse();
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->once()
         ->with('legacy:subject-123')
         ->andReturnTrue();
@@ -185,7 +185,7 @@ it('clears identity when sid is revoked', function () {
         ]);
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->once()
         ->with('session-device-laptop-a')
         ->andReturnTrue();
@@ -230,18 +230,18 @@ it('keeps identity when another sid is revoked', function () {
         ->andReturn($attributes);
 
     $identity
-        ->shouldReceive('get')
+        ->shouldReceive('resolve')
         ->once()
         ->andReturn($attributes);
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->twice()
         ->with('session-device-laptop-b')
         ->andReturnFalse();
 
     $revocation
-        ->shouldReceive('revoked')
+        ->shouldReceive('isRevoked')
         ->twice()
         ->with('subject-123')
         ->andReturnFalse();

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Snairbef\Laracloak;
 
 use Firebase\JWT\JWT as FirebaseJWT;
+use Illuminate\Auth\AuthManager;
 use Illuminate\Auth\Middleware\Authenticate;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Facades\Auth;
@@ -12,16 +13,16 @@ use Illuminate\Support\ServiceProvider;
 use Snairbef\Laracloak\Auth\Guard;
 use Snairbef\Laracloak\Auth\Provider;
 use Snairbef\Laracloak\Auth\UserResolver;
-use Snairbef\Laracloak\Contracts\Discovery as ContractsDiscovery;
-use Snairbef\Laracloak\Contracts\Identity as ContractsIdentity;
-use Snairbef\Laracloak\Contracts\Jwt as ContractsJwt;
-use Snairbef\Laracloak\Contracts\Oidc as ContractsOidc;
-use Snairbef\Laracloak\Contracts\Pkce as ContractsPkce;
-use Snairbef\Laracloak\Contracts\Revocation as ContractsRevocation;
-use Snairbef\Laracloak\Contracts\State as ContractsState;
-use Snairbef\Laracloak\Contracts\Token as ContractsToken;
-use Snairbef\Laracloak\Contracts\Userinfo as ContractsUserinfo;
-use Snairbef\Laracloak\Contracts\UserResolver as ContractsUserResolver;
+use Snairbef\Laracloak\Contracts\Discovery as DiscoveryContract;
+use Snairbef\Laracloak\Contracts\Identity as IdentityContract;
+use Snairbef\Laracloak\Contracts\Jwt as JwtContract;
+use Snairbef\Laracloak\Contracts\Oidc as OidcContract;
+use Snairbef\Laracloak\Contracts\Pkce as PkceContract;
+use Snairbef\Laracloak\Contracts\Revocation as RevocationContract;
+use Snairbef\Laracloak\Contracts\State as StateContract;
+use Snairbef\Laracloak\Contracts\Token as TokenContract;
+use Snairbef\Laracloak\Contracts\Userinfo as UserinfoContract;
+use Snairbef\Laracloak\Contracts\UserResolver as UserResolverContract;
 use Snairbef\Laracloak\Http\Client;
 use Snairbef\Laracloak\Services\Discovery;
 use Snairbef\Laracloak\Services\Identity;
@@ -35,9 +36,6 @@ use Snairbef\Laracloak\Support\State;
 
 final class LaracloakServiceProvider extends ServiceProvider
 {
-    /**
-     * Register package services.
-     */
     public function register(): void
     {
         $this->mergeConfigFrom(
@@ -45,13 +43,10 @@ final class LaracloakServiceProvider extends ServiceProvider
             'laracloak',
         );
 
-        $this->services();
-        $this->contracts();
+        $this->registerServices();
+        $this->registerContracts();
     }
 
-    /**
-     * Bootstrap package services.
-     */
     public function boot(): void
     {
         FirebaseJWT::$leeway = max(
@@ -59,164 +54,103 @@ final class LaracloakServiceProvider extends ServiceProvider
             (int) config('laracloak.jwt.leeway', 5),
         );
 
-        $this->publish();
-        $this->routes();
-        $this->guard();
-        $this->provider();
+        $this->registerPublishing();
+        $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
+        $this->registerGuard();
+        $this->registerProvider();
 
         Authenticate::redirectUsing(
-            fn () => route('laracloak.login'),
+            static fn () => route('laracloak.login'),
         );
     }
 
-    /**
-     * Register package services.
-     */
-    private function services(): void
+    private function registerServices(): void
     {
-        foreach (
-            [
-                Client::class,
-                Discovery::class,
-                Userinfo::class,
-                Jwt::class,
-                Revocation::class,
-                State::class,
-                Pkce::class,
-            ] as $service
-        ) {
-            $this->app->singleton($service);
+        foreach ([
+            Client::class,
+            Discovery::class,
+            Userinfo::class,
+            Jwt::class,
+            Revocation::class,
+            State::class,
+            Pkce::class,
+        ] as $singleton) {
+            $this->app->singleton($singleton);
         }
 
-        foreach (
-            [
-                Token::class,
-                Identity::class,
-                Oidc::class,
-            ] as $service
-        ) {
-            $this->app->scoped($service);
+        foreach ([
+            Token::class,
+            Identity::class,
+            Oidc::class,
+        ] as $scoped) {
+            $this->app->scoped($scoped);
         }
     }
 
-    /**
-     * Publish package configuration.
-     */
-    private function publish(): void
+    private function registerContracts(): void
+    {
+        $bindings = [
+            DiscoveryContract::class => Discovery::class,
+            IdentityContract::class => Identity::class,
+            JwtContract::class => Jwt::class,
+            OidcContract::class => Oidc::class,
+            PkceContract::class => Pkce::class,
+            RevocationContract::class => Revocation::class,
+            StateContract::class => State::class,
+            TokenContract::class => Token::class,
+            UserinfoContract::class => Userinfo::class,
+            UserResolverContract::class => UserResolver::class,
+        ];
+
+        foreach ($bindings as $contract => $implementation) {
+            $this->app->alias($implementation, $contract);
+        }
+
+        $this->app->scoped('laracloak', static fn (Application $app): OidcContract => $app->make(OidcContract::class));
+    }
+
+    private function registerPublishing(): void
     {
         $this->publishes([
             __DIR__.'/../config/laracloak.php' => config_path('laracloak.php'),
         ], 'laracloak-config');
+
+        $this->publishes([
+            __DIR__.'/../database/migrations' => database_path('migrations'),
+        ], 'laracloak-migrations');
     }
 
-    /**
-     * Register package routes.
-     */
-    private function routes(): void
-    {
-        $this->loadRoutesFrom(
-            __DIR__.'/../routes/web.php',
-        );
-    }
-
-    /**
-     * Register the Laracloak authentication guard.
-     */
-    private function guard(): void
+    private function registerGuard(): void
     {
         Auth::extend(
             'laracloak',
-            function (
+            static function (
                 Application $app,
                 string $name,
                 array $config,
             ): Guard {
+                /** @var AuthManager $auth */
                 $auth = $app->make('auth');
-
-                $provider = $auth->createUserProvider(
-                    $config['provider'] ?? null,
-                );
 
                 return new Guard(
                     $name,
-                    $app->make(ContractsIdentity::class),
+                    $app->make(IdentityContract::class),
                     $app->make('session.store'),
-                    $provider,
-                    $app->make(ContractsRevocation::class),
-                    $app->make(ContractsUserResolver::class),
+                    $auth->createUserProvider($config['provider'] ?? null),
+                    $app->make(RevocationContract::class),
+                    $app->make(UserResolverContract::class),
                 );
             },
         );
     }
 
-    /**
-     * Register the Laracloak user provider.
-     */
-    private function provider(): void
+    private function registerProvider(): void
     {
         Auth::provider(
             'laracloak',
-            function (
-                Application $app,
-                array $config,
-            ): Provider {
-                return new Provider(
-                    $app->make(Identity::class),
-                );
-            },
-        );
-    }
-
-    private function contracts(): void
-    {
-        $this->app->alias(
-            Discovery::class,
-            ContractsDiscovery::class,
-        );
-
-        $this->app->alias(
-            Identity::class,
-            ContractsIdentity::class,
-        );
-
-        $this->app->alias(
-            Jwt::class,
-            ContractsJwt::class,
-        );
-
-        $this->app->alias(
-            Oidc::class,
-            ContractsOidc::class,
-        );
-
-        $this->app->alias(
-            Pkce::class,
-            ContractsPkce::class,
-        );
-
-        $this->app->alias(
-            Revocation::class,
-            ContractsRevocation::class,
-        );
-
-        $this->app->alias(
-            State::class,
-            ContractsState::class,
-        );
-
-        $this->app->alias(
-            Token::class,
-            ContractsToken::class,
-        );
-
-        $this->app->alias(
-            Userinfo::class,
-            ContractsUserinfo::class,
-        );
-
-        $this->app->alias(
-            UserResolver::class,
-            ContractsUserResolver::class,
+            static fn (Application $app, array $config): Provider => new Provider(
+                $app->make(IdentityContract::class),
+            ),
         );
     }
 }

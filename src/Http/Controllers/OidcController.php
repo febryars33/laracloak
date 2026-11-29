@@ -9,41 +9,35 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Log;
-use Snairbef\Laracloak\Contracts\Oidc;
+use Snairbef\Laracloak\Contracts\Oidc as OidcContract;
 
 final class OidcController extends Controller
 {
     public function __construct(
-        private readonly Oidc $oidc,
+        private readonly OidcContract $oidc,
     ) {}
 
-    public function login(
-        Request $request,
-    ): RedirectResponse {
+    public function login(Request $request): RedirectResponse
+    {
         return $this->oidc->login($request);
     }
 
-    public function callback(
-        Request $request,
-    ): RedirectResponse {
+    public function callback(Request $request): RedirectResponse
+    {
         return $this->oidc->callback($request);
     }
 
-    public function logout(
-        Request $request,
-    ): RedirectResponse {
+    public function logout(Request $request): RedirectResponse
+    {
         return $this->oidc->logout($request);
     }
 
-    public function backchannel(
-        Request $request,
-    ): JsonResponse {
+    public function backchannel(Request $request): JsonResponse
+    {
         try {
-            $this->oidc->backchannel(
-                $request->input('logout_token'),
-            );
+            $this->oidc->backchannel($request->input('logout_token'));
 
-            return response()->json(null, 200);
+            return response()->json(['status' => 'ok'], 200);
         } catch (\Throwable $e) {
             Log::warning(
                 'Laracloak back-channel logout rejected.',
@@ -53,7 +47,13 @@ final class OidcController extends Controller
                 ],
             );
 
-            return response()->json(null, 200);
+            return response()->json(
+                [
+                    'error' => 'invalid_request',
+                    'error_description' => $e->getMessage(),
+                ],
+                400,
+            );
         }
     }
 }

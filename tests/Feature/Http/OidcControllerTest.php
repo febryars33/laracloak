@@ -93,10 +93,10 @@ it('accepts valid back-channel logout requests', function (): void {
         'logout_token' => 'logout-token',
     ])
         ->assertOk()
-        ->assertExactJson([]);
+        ->assertExactJson(['status' => 'ok']);
 });
 
-it('returns 200 for rejected back-channel logout requests', function (): void {
+it('returns 400 for rejected back-channel logout requests', function (): void {
     $oidc = Mockery::mock(Oidc::class);
 
     $oidc->shouldReceive('backchannel')
@@ -112,6 +112,5 @@ it('returns 200 for rejected back-channel logout requests', function (): void {
     $this->post('/test/backchannel', [
         'logout_token' => 'invalid',
     ])
-        ->assertOk()
-        ->assertExactJson([]);
+        ->assertStatus(400);
 });

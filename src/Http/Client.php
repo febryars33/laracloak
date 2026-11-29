@@ -15,15 +15,9 @@ final class Client
     private function request(): PendingRequest
     {
         return Http::timeout(
-            (int) config(
-                'laracloak.http.timeout',
-                10,
-            ),
+            max(1, (int) config('laracloak.http.timeout', 10)),
         )->connectTimeout(
-            (int) config(
-                'laracloak.http.connect_timeout',
-                5,
-            ),
+            max(1, (int) config('laracloak.http.connect_timeout', 5)),
         )->acceptJson();
     }
 
@@ -49,15 +43,20 @@ final class Client
         );
     }
 
+    /**
+     * @param  array<string, mixed>  $data
+     */
     public function post(
         string $url,
         array $data = [],
     ): Response {
         $this->validate($url);
 
-        return $this->request()
-            ->asForm()
-            ->post($url, $data);
+        return $this->send(
+            $this->request()
+                ->asForm()
+                ->post($url, $data),
+        );
     }
 
     private function send(Response $response): Response
@@ -81,7 +80,15 @@ final class Client
 
         if (! filter_var($url, FILTER_VALIDATE_URL)) {
             throw new InvalidArgumentException(
-                "Laracloak HTTP request URL must be absolute: {$url}",
+                "Laracloak HTTP request URL must be valid: {$url}",
+            );
+        }
+
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            throw new InvalidArgumentException(
+                "Laracloak HTTP request URL must use http or https: {$url}",
             );
         }
     }

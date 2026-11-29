@@ -100,14 +100,14 @@ it('refreshes stale identity', function () {
     $token = Mockery::mock(Token::class);
 
     $token
-        ->shouldReceive('access')
+        ->shouldReceive('resolveAccessToken')
         ->once()
         ->andReturn('access-token');
 
     $userinfo
-        ->shouldReceive('get')
+        ->shouldReceive('fetch')
         ->once()
-        ->with('access-token')
+        ->with('access-token', 'subject-123')
         ->andReturn([
             'sub' => 'subject-123',
             'name' => 'New',
@@ -119,7 +119,7 @@ it('refreshes stale identity', function () {
         $token,
     );
 
-    expect($identity->get())
+    expect($identity->resolve())
         ->toMatchArray([
             'sub' => 'subject-123',
             'name' => 'New',
@@ -145,12 +145,12 @@ it('rejects subject changes during synchronization', function () {
     $userinfo = Mockery::mock(Userinfo::class);
 
     $token
-        ->shouldReceive('access')
+        ->shouldReceive('resolveAccessToken')
         ->once()
         ->andReturn('access-token');
 
     $userinfo
-        ->shouldReceive('get')
+        ->shouldReceive('fetch')
         ->once()
         ->andReturn([
             'sub' => 'subject-456',
@@ -162,7 +162,7 @@ it('rejects subject changes during synchronization', function () {
         $token,
     );
 
-    $identity->get();
+    $identity->resolve();
 })->throws(
     AuthenticationException::class,
     'OIDC subject mismatch.',

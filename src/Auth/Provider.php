@@ -6,19 +6,18 @@ namespace Snairbef\Laracloak\Auth;
 
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\UserProvider;
-use Snairbef\Laracloak\Contracts\Identity;
+use Snairbef\Laracloak\Contracts\Identity as IdentityContract;
 use Snairbef\Laracloak\Models\User;
 
 final class Provider implements UserProvider
 {
     public function __construct(
-        private readonly Identity $identity,
+        private readonly IdentityContract $identity,
     ) {}
 
-    public function retrieveById(
-        $identifier,
-    ): ?Authenticatable {
-        $attributes = $this->identity->get();
+    public function retrieveById($identifier): ?Authenticatable
+    {
+        $attributes = $this->identity->resolve();
 
         if ($attributes === null) {
             return null;
@@ -26,16 +25,11 @@ final class Provider implements UserProvider
 
         $subject = $attributes['sub'] ?? null;
 
-        if (
-            ! is_string($subject)
-            || $subject !== (string) $identifier
-        ) {
+        if (! is_string($subject) || $subject !== (string) $identifier) {
             return null;
         }
 
-        return new User(
-            $attributes,
-        );
+        return new User($attributes);
     }
 
     public function retrieveByToken(
@@ -50,9 +44,8 @@ final class Provider implements UserProvider
         $token,
     ): void {}
 
-    public function retrieveByCredentials(
-        array $credentials,
-    ): ?Authenticatable {
+    public function retrieveByCredentials(array $credentials): ?Authenticatable
+    {
         return null;
     }
 

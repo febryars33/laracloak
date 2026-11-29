@@ -6,9 +6,12 @@ namespace Snairbef\Laracloak\Contracts;
 
 interface Revocation
 {
-    public function revoke(string $id): void;
+    public function markRevoked(
+        string $id,
+        ?int $ttlSeconds = null,
+    ): void;
 
-    public function revoked(string $id): bool;
+    public function isRevoked(string $id): bool;
 
     public function clear(string $id): void;
 }

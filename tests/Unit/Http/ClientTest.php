@@ -19,7 +19,7 @@ it('rejects relative URLs', function () {
     $client->get('/oauth/token');
 })->throws(
     InvalidArgumentException::class,
-    'Laracloak HTTP request URL must be absolute: /oauth/token',
+    'Laracloak HTTP request URL must be valid: /oauth/token',
 );
 
 it('sends GET requests', function () {

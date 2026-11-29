@@ -6,5 +6,12 @@ namespace Snairbef\Laracloak\Contracts;
 
 interface Discovery
 {
-    public function get(?string $key = null): array|string;
+    /**
+     * @return array<string, mixed>
+     */
+    public function document(): array;
+
+    public function issuer(): string;
+
+    public function endpoint(string $key): string;
 }

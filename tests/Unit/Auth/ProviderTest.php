@@ -8,7 +8,7 @@ it('retrieves a user by matching subject', function () {
     $identity = Mockery::mock(Identity::class);
 
     $identity
-        ->shouldReceive('get')
+        ->shouldReceive('resolve')
         ->once()
         ->andReturn([
             'sub' => 'subject-123',
@@ -31,7 +31,7 @@ it('returns null for a non matching subject', function () {
     $identity = Mockery::mock(Identity::class);
 
     $identity
-        ->shouldReceive('get')
+        ->shouldReceive('resolve')
         ->once()
         ->andReturn([
             'sub' => 'subject-123',
@@ -47,7 +47,7 @@ it('returns null without identity', function () {
     $identity = Mockery::mock(Identity::class);
 
     $identity
-        ->shouldReceive('get')
+        ->shouldReceive('resolve')
         ->once()
         ->andReturn(null);
 
