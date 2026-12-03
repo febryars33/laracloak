@@ -369,7 +369,7 @@ final class Oidc implements Contract
             && hash_equals($flow['state'], $state);
     }
 
-    private function recoverInvalidFlow(Request $request, string $reason, ?string $flowId = null, ): RedirectResponse
+    private function recoverInvalidFlow(Request $request, string $reason, ?string $flowId = null): RedirectResponse
     {
         $session = $request->session();
         $session->forget($this->sessionKey('flow'));
