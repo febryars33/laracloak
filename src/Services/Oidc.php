@@ -74,15 +74,17 @@ final class Oidc implements Contract
         $flow = $session->get($this->sessionKey('flow'));
 
         if (! is_array($flow)) {
-            Log::warning('Laracloak OIDC flow missing.');
-            throw new AuthenticationException('OIDC authentication session has expired.');
+            return $this->recoverInvalidFlow($request, 'Laracloak OIDC flow missing or expired.');
         }
 
         $flowId = is_string($flow['id'] ?? null) ? $flow['id'] : 'unknown';
 
-        if (is_string($request->query('state')) && $request->query('state') !== '') {
-            $this->assertState($request, $flow);
+        if (! $this->hasValidState($request, $flow)) {
+            return $this->recoverInvalidFlow($request, 'Laracloak OIDC state mismatch or stale.', $flowId);
         }
+
+        // State valid — bersihkan penanda retry agar sesi login berikutnya normal
+        $session->forget('laracloak.callback_retried');
 
         $error = $request->query('error');
 
@@ -99,8 +101,6 @@ final class Oidc implements Contract
             throw new AuthenticationException("OIDC authentication failed [{$error}].");
         }
 
-        $this->assertState($request, $flow);
-
         $code = $request->query('code');
 
         if (! is_string($code) || $code === '') {
@@ -111,7 +111,7 @@ final class Oidc implements Contract
         $verifier = $flow['verifier'] ?? null;
 
         if (! is_string($nonce) || $nonce === '' || ! is_string($verifier) || $verifier === '') {
-            throw new AuthenticationException('Invalid OIDC authentication session.');
+            return $this->recoverInvalidFlow($request, 'Laracloak OIDC flow payload incomplete.', $flowId);
         }
 
         $tokens = $this->token->exchangeCode($code, $verifier);
@@ -352,5 +352,48 @@ final class Oidc implements Contract
         }
 
         return trim($value);
+    }
+
+    /**
+     * @param  array<string, mixed>  $flow
+     */
+    private function hasValidState(
+        Request $request,
+        array $flow,
+    ): bool {
+        $state = $request->query('state');
+
+        return is_string($state)
+            && $state !== ''
+            && is_string($flow['state'] ?? null)
+            && hash_equals($flow['state'], $state);
+    }
+
+    private function recoverInvalidFlow(Request $request, string $reason, ?string $flowId = null, ): RedirectResponse
+    {
+        $session = $request->session();
+        $session->forget($this->sessionKey('flow'));
+
+        $already_retried = (bool) $session->get('laracloak.callback_retried', false);
+
+        if (! $already_retried) {
+            $session->put('laracloak.callback_retried', true);
+            $session->save();
+
+            Log::info($reason.' Restarting OIDC login flow.', array_filter([
+                'flow_id' => $flowId,
+            ]));
+
+            return $this->login($request);
+        }
+
+        $session->forget('laracloak.callback_retried');
+        $session->save();
+
+        Log::warning($reason.' Redirecting to home after retry.', array_filter([
+            'flow_id' => $flowId,
+        ]));
+
+        return redirect('/');
     }
 }

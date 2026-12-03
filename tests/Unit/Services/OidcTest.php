@@ -105,27 +105,6 @@ it('stores login flow in session', function () {
         ]);
 });
 
-it('rejects an invalid callback state', function () {
-    $request = oidcRequest();
-
-    $request->query->set('state', 'wrong');
-    $request->query->set('code', 'code');
-
-    $request->session()->put(
-        'laracloak.flow',
-        [
-            'state' => 'expected',
-            'nonce' => 'nonce',
-            'verifier' => 'verifier',
-        ],
-    );
-
-    oidcService()->callback($request);
-})->throws(
-    AuthenticationException::class,
-    'Invalid OIDC state.',
-);
-
 it('rejects a missing authorization code', function () {
     $request = oidcRequest();
 
@@ -158,6 +137,7 @@ it('rejects an OIDC error callback', function () {
         ],
     );
 
+    $request->query->set('state', 'expected');
     $request->query->set(
         'error',
         'access_denied',
@@ -260,3 +240,84 @@ it('rejects an invalid back-channel logout token', function () {
     AuthenticationException::class,
     'OIDC logout token is missing.',
 );
+
+it('restarts login once when callback state is invalid', function () {
+    $request = oidcRequest();
+
+    $request->query->set('state', 'wrong');
+    $request->query->set('code', 'code');
+
+    $request->session()->put('laracloak.flow', [
+        'id' => 'flow-old',
+        'state' => 'expected',
+        'nonce' => 'nonce',
+        'verifier' => 'verifier',
+    ]);
+
+    config()->set('laracloak.client.id', 'test-client');
+    config()->set('laracloak.redirect.login', 'http://localhost/auth/callback');
+    config()->set('laracloak.scopes', ['openid', 'profile', 'email']);
+
+    $state = Mockery::mock(State::class);
+    $pkce = Mockery::mock(Pkce::class);
+    $discovery = Mockery::mock(Discovery::class);
+
+    $state->shouldReceive('generate')
+        ->twice()
+        ->andReturn('new-state', 'new-nonce');
+
+    $pkce->shouldReceive('generate')
+        ->once()
+        ->andReturn('new-verifier');
+
+    $pkce->shouldReceive('challenge')
+        ->once()
+        ->with('new-verifier')
+        ->andReturn('new-challenge');
+
+    $discovery->shouldReceive('endpoint')
+        ->once()
+        ->with('authorization_endpoint')
+        ->andReturn('http://localhost/oauth/authorize');
+
+    $response = oidcService(
+        discovery: $discovery,
+        state: $state,
+        pkce: $pkce,
+    )->callback($request);
+
+    expect($response->getTargetUrl())
+        ->toContain('http://localhost/oauth/authorize?')
+        ->and($request->session()->get('laracloak.callback_retried'))
+        ->toBeTrue()
+        ->and($request->session()->get('laracloak.flow'))
+        ->toMatchArray([
+            'state' => 'new-state',
+            'nonce' => 'new-nonce',
+            'verifier' => 'new-verifier',
+        ]);
+});
+
+it('redirects to home if callback state is still invalid after retry', function () {
+    $request = oidcRequest();
+
+    $request->query->set('state', 'wrong');
+    $request->query->set('code', 'code');
+
+    $request->session()->put('laracloak.flow', [
+        'id' => 'flow-retry',
+        'state' => 'expected',
+        'nonce' => 'nonce',
+        'verifier' => 'verifier',
+    ]);
+    $request->session()->put('laracloak.callback_retried', true);
+
+    $response = oidcService()->callback($request);
+
+    expect($response->getTargetUrl())
+        ->toBe('http://localhost')
+        ->and($request->session()->has('laracloak.callback_retried'))
+        ->toBeFalse()
+        ->and($request->session()->has('laracloak.flow'))
+        ->toBeFalse();
+});
