@@ -240,25 +240,6 @@ final class Oidc implements Contract
     }
 
     /**
-     * @param  array<string, mixed>  $flow
-     */
-    private function assertState(
-        Request $request,
-        array $flow,
-    ): void {
-        $state = $request->query('state');
-
-        if (
-            ! is_string($state)
-            || $state === ''
-            || ! is_string($flow['state'] ?? null)
-            || ! hash_equals($flow['state'], $state)
-        ) {
-            throw new AuthenticationException('Invalid OIDC state.');
-        }
-    }
-
-    /**
      * @param  array<string, mixed>  $tokens
      */
     private function buildLogoutUrl(array $tokens): ?string
